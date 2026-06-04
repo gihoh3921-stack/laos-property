@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>라오스 부동산 - 실시간 매물 지도</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        body { margin:0; padding:0; font-family:sans-serif; }
+        #map { height: 60vh; width: 100%; }
+        .header { background: #1877f2; color: white; padding: 15px; text-align: center; }
+        .info { padding: 15px; text-align: center; }
+        .disclaimer { font-size: 10px; color: #888; padding: 10px; text-align: center; }
+        button { margin: 5px; padding: 8px 16px; border-radius: 20px; border: none; cursor: pointer; }
+        .lang-active { background: #1877f2; color: white; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h2>🏠 라오스 부동산 실시간 매물</h2>
+        <div>
+            <button id="btn-ko" class="lang-active">🇰🇷 한국어</button>
+            <button id="btn-en">🇺🇸 English</button>
+            <button id="btn-lo">🇱🇦 ພາສາລາວ</button>
+        </div>
+    </div>
+    <div id="map"></div>
+    <div class="info">
+        <p id="guide-text">🗺️ 지도의 마커를 클릭하면 매물 정보를 확인할 수 있습니다</p>
+        <a id="fb-link" href="#" target="_blank" style="display:inline-block; background:#42b72a; color:white; padding:12px 24px; border-radius:8px; text-decoration:none; margin-top:10px;">📱 페이스북으로 문의하기</a>
+    </div>
+    <div class="disclaimer">
+        ⚠️ 라오스 토지법에 따라 외국인의 토지 직접 소유(Freehold)는 금지됩니다.<br>
+        모든 매물의 소유권 형태(Leasehold/Condo/SEZ)는 반드시 현지 법무법인과 확인하시기 바랍니다.
+    </div>
+
+    <script>
+        // ===== 설정: 여기만 수정하세요! =====
+        const CONFIG = {
+            facebookPageUrl: "https://www.facebook.com/YOUR_PAGE_ID",  // 🔴 YOUR_PAGE_ID를 실제 페이지 주소로 변경!
+            googleSheetWebhook: "https://hook.make.com/YOUR_WEBHOOK_ID",  // 🔴 나중에 Make.com에서 발급받음
+            defaultCenter: [17.9757, 102.6331],  // 비엔티안 중심
+            defaultZoom: 12
+        };
+        
+        // ===== 매물 데이터 (직접 입력 또는 API에서 불러오기) =====
+        // 테스트용 매물 3개 (실제 운영 시 구글 시트 데이터로 대체)
+        let properties = [
+            {
+                id: 1,
+                lat: 17.9757,
+                lng: 102.6331,
+                priceUsd: "$120,000",
+                priceLak: "2.58B LAK",
+                descKo: "비엔티안 중심가 오피스 매물 (Leasehold 30년)",
+                descEn: "Vientiane Center Office (Leasehold 30yr)",
+                descLo: "ຫ້ອງການໃຈກາງວຽງຈັນ",
+                ownershipType: "Leasehold",
+                imgUrl: ""
+            },
+            {
+                id: 2,
+                lat: 17.9635,
+                lng: 102.6148,
+                priceUsd: "$250,000",
+                priceLak: "5.38B LAK",
+                descKo: "시내 중심부 주택 매물 (Condo 30% 외국인 가능)",
+                descEn: "City Center House (Foreigner can buy 30%)",
+                descLo: "ເຮືອນກາງເມືອງ",
+                ownershipType: "Condo",
+                imgUrl: ""
+            },
+            {
+                id: 3,
+                lat: 17.9892,
+                lng: 102.6345,
+                priceUsd: "$500,000",
+                priceLak: "10.75B LAK",
+                descKo: "SEZ 경제특구 상업용지 (투자 허가 필요)",
+                descEn: "SEZ Commercial Land (Investment License Required)",
+                descLo: "ທີ່ດິນ SEZ",
+                ownershipType: "SEZ",
+                imgUrl: ""
+            }
+        ];
+        
+        let currentLang = "ko";
+        let map;
+        let markers = [];
+        
+        // 언어별 텍스트
+        const texts = {
+            ko: { guide: "🗺️ 지도의 마커를 클릭하면 매물 정보를 확인할 수 있습니다", fb: "📱 페이스북으로 문의하기" },
+            en: { guide: "🗺️ Click markers to see property details", fb: "📱 Contact on Facebook" },
+            lo: { guide: "🗺️ ກົດທີ່ເຄື່ອງໝາຍເພື່ອເບິ່ງລາຍລະອຽດ", fb: "📱 ຕິດຕໍ່ທາງ Facebook" }
+        };
+        
+        // 지도 초기화
+        function initMap() {
+            map = L.map('map').setView(CONFIG.defaultCenter, CONFIG.defaultZoom);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap contributors'
+            }).addTo(map);
+            updateMarkers();
+        }
+        
+        // 마커 업데이트
+        function updateMarkers() {
+            markers.forEach(marker => map.removeLayer(marker));
+            markers = [];
+            
+            properties.forEach(prop => {
+                if (!prop.lat || !prop.lng) return;
+                
+                const desc = currentLang === "ko" ? prop.descKo :
+                           (currentLang === "lo" ? prop.descLo : prop.descEn);
+                
+                const popupHtml = `
+                    <div style="min-width:180px; font-size:13px;">
+                        <strong>${desc}</strong><br>
+                        <span style="color:#d32f2f; font-weight:bold;">💰 ${prop.priceUsd}</span><br>
+                        <span style="color:#555; font-size:11px;">${prop.priceLak}</span><br>
+                        <span style="color:#1A56A6; font-size:11px;">📋 ${prop.ownershipType}</span>
+                    </div>
+                `;
+                
+                const marker = L.marker([prop.lat, prop.lng]).bindPopup(popupHtml);
+                marker.addTo(map);
+                markers.push(marker);
+            });
+        }
+        
+        // 언어 변경
+        function setLanguage(lang) {
+            currentLang = lang;
+            document.getElementById('guide-text').innerText = texts[lang].guide;
+            document.getElementById('fb-link').innerText = texts[lang].fb;
+            
+            document.getElementById('btn-ko').classList.remove('lang-active');
+            document.getElementById('btn-en').classList.remove('lang-active');
+            document.getElementById('btn-lo').classList.remove('lang-active');
+            document.getElementById(`btn-${lang}`).classList.add('lang-active');
+            
+            updateMarkers();
+        }
+        
+        // 페이스북 링크 설정
+        document.getElementById('fb-link').href = CONFIG.facebookPageUrl;
+        
+        // 버튼 이벤트
+        document.getElementById('btn-ko').onclick = () => setLanguage('ko');
+        document.getElementById('btn-en').onclick = () => setLanguage('en');
+        document.getElementById('btn-lo').onclick = () => setLanguage('lo');
+        
+        // 시작
+        initMap();
+        
+        // (선택) 구글 시트에서 실시간 데이터 불러오기
+        async function loadFromGoogleSheets() {
+            try {
+                // Sheety API 또는 GitHub JSON 사용
+                const response = await fetch('data/properties.json');
+                if (response.ok) {
+                    const data = await response.json();
+                    if (data.length > 0) {
+                        properties = data;
+                        updateMarkers();
+                    }
+                }
+            } catch(e) {
+                console.log('데이터 로드 실패, 테스트 데이터 사용 중');
+            }
+        }
+        
+        // 실시간 데이터 로드 (주석 해제하면 사용 가능)
+        // loadFromGoogleSheets();
+    </script>
+</body>
+</html>
